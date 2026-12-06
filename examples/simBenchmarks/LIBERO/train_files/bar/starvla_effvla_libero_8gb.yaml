@@ -1,7 +1,8 @@
-run_id: effvla_libero_8gb
+run_id: effvla_libero_8gb_gas16
 run_root_dir: playground/Checkpoints
 seed: 42
-wandb_entity: your_wandb_entity
+# null = default entity of the logged-in W&B user (`wandb login`)
+wandb_entity: null
 wandb_project: effvla_libero
 is_debug: false
 
@@ -51,9 +52,18 @@ datasets:
     video_backend: pyav
 
 trainer:
-  max_train_steps: 30000
+  # All step counts are OPTIMIZER steps (= per_device_batch_size x
+  # gradient_accumulation_steps = 16 samples each).
+  # 15000 steps = 240k samples ~ 4.6 epochs of libero_goal (~50% of the
+  # official recipe). ~5.0 s/step on an RTX 3060 -> ~21 h in total.
+  max_train_steps: 15000
+  # Pause after this many steps (checkpoint saved, no final_model) so the run
+  # can be split over several nights. Resume with:
+  #   --trainer.is_resume true --trainer.stop_at_step <next> --seed <new seed>
+  # Set to null to run to max_train_steps.
+  stop_at_step: 6200  # ~8.6 h (night 1)
   num_warmup_steps: 1000
-  save_interval: 5000
+  save_interval: 1000
   eval_interval: 500
   learning_rate:
     base: 2.5e-05

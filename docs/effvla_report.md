@@ -361,6 +361,45 @@ accelerator = Accelerator(deepspeed_plugin=deepspeed_plugin)
 推論側の不整合（224×224 へのリサイズ、画像枚数、state 未使用など）の可能性は完全には潰していないが、
 サーバーのメタデータ上 `training_obs_image_size: None` で、明確な矛盾は見つかっていない。
 
+### 7.4 再学習（勾配累積 16）を夜間に分割実行
+
+9 時間弱 × 数晩に分けて回すため、`train_starvla.py` に **`trainer.stop_at_step`** を追加した。
+指定した optimizer step に達するとチェックポイントを保存し、`final_model` を作らずに終了する。
+
+| 設定 | 値 | 意図 |
+|---|---|---|
+| `run_id` | `effvla_libero_8gb_gas16` | 旧 run と出力先を分ける |
+| `max_train_steps` | 15000 | 24 万サンプル ≈ 4.6 エポック（推奨の約 50%）。cosine LR は全晩を通して 1 本 |
+| `stop_at_step` | 6200（1 晩目） | 実測 約 5.0 s/step → 約 8.6 時間 |
+| `save_interval` | 1000 | 1 個 約 8.8GB。1 晩で約 7 個（約 60GB） |
+| `wandb_entity` | `null` | ログイン中ユーザーのデフォルト entity（`gomi-kuzu-ai`）を使う |
+
+起動（VS Code が切れても止まらないよう `setsid nohup`）:
+
+```bash
+cd starVLA
+setsid nohup bash examples/simBenchmarks/LIBERO/train_files/bar/run_effvla_libero_8gb.sh \
+  > /tmp/effvla_gas16_night1.log 2>&1 < /dev/null &
+```
+
+2 晩目以降の再開（スクリプトは追加引数を設定の上書きとして渡す）:
+
+```bash
+setsid nohup bash examples/simBenchmarks/LIBERO/train_files/bar/run_effvla_libero_8gb.sh \
+  --trainer.is_resume true --trainer.stop_at_step 12400 --seed 43 \
+  > /tmp/effvla_gas16_night2.log 2>&1 < /dev/null &
+```
+
+再開の仕組みと注意点（中断→再開は 2 step → 3 step のテストで動作確認済み）:
+
+- `checkpoints/steps_N_pytorch_model.pt` の最新を読み込み、`completed_steps=N` と LR スケジューラを N step 進める。
+- **オプティマイザ（AdamW のモーメント）は復元されない。** 再開直後に少し loss が揺れる可能性がある。
+- データローダは先頭からやり直しになる。同じ順序を繰り返さないよう `--seed` を晩ごとに変える。
+- W&B は晩ごとに別 run になる（同じ project `effvla_libero` 内で横軸 step で比較できる）。
+- 中断を早めたいときは、プロセスグループごと止める:
+  `kill -INT -- -$(ps -o pgid= -p $(pgrep -f run_effvla_libero_8gb.sh | head -1) | tr -d ' ')`
+  （最後に保存されたチェックポイントから再開できる）
+
 ---
 
 ## 8. Tips まとめ
@@ -380,10 +419,8 @@ accelerator = Accelerator(deepspeed_plugin=deepspeed_plugin)
 
 ## 9. 次のステップ（候補）
 
-1. **勾配累積を有効化して再学習**（コード修正済み・7.2 参照）
-   - 目標エポック数から `max_train_steps`（optimizer step 単位）を決める。
-     例: 推奨の 50%（約 4.75 エポック ≈ 24.5 万サンプル）なら約 15,300 step。
-   - `num_warmup_steps` / `save_interval` / `eval_interval` も optimizer step 単位で見直す。
+1. **勾配累積を有効化して再学習**（実行中・7.4 参照）
+   - 晩ごとのチェックポイントでスモーク評価し、成功率の推移を見る。
 2. 現モデルのまま全タスク評価（10タスク×50回）でベースラインを記録
 
 ---
@@ -397,5 +434,8 @@ accelerator = Accelerator(deepspeed_plugin=deepspeed_plugin)
 | スモーク評価動画 | `.../results/smoke/rollout_open_the_middle_drawer_of_the_cabinet_episode{0,1,2}_failure.mp4` |
 | サーバーログ | `/tmp/effvla_server.log` |
 | 評価ログ | `/tmp/effvla_eval_smoke.log` |
+| 再学習の出力 | `starVLA/playground/Checkpoints/effvla_libero_8gb_gas16/` |
+| 再学習ログ | `/tmp/effvla_gas16_night{1,2,...}.log` |
+| W&B | project `gomi-kuzu-ai/effvla_libero`（run 名 `effvla_libero_8gb_gas16`） |
 
 ※ `/tmp` 以下は再起動で消える。

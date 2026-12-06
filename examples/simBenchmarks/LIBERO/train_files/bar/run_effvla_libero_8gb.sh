@@ -15,7 +15,7 @@ export DS_SKIP_CUDA_CHECK=1
 
 config_yaml=./examples/simBenchmarks/LIBERO/train_files/bar/starvla_effvla_libero_8gb.yaml
 run_root_dir=./playground/Checkpoints
-run_id=effvla_libero_8gb
+run_id=effvla_libero_8gb_gas16
 # === End of configuration ===
 
 output_dir=${run_root_dir}/${run_id}
@@ -28,7 +28,10 @@ accelerate launch \
   starVLA/training/train_starvla.py \
   --config_yaml "${config_yaml}" \
   --run_root_dir "${run_root_dir}" \
-  --run_id "${run_id}"
+  --run_id "${run_id}" \
+  "$@"
+  # Extra args are passed through as config overrides, e.g. to resume:
+  #   bash run_effvla_libero_8gb.sh --trainer.is_resume true --trainer.stop_at_step 11000 --seed 43
   # NOTE: `is_debug: true` in the config enables a debugpy remote-debugger
   # listener (requires the `debugpy` package) -- it is NOT a "dry run / few
   # steps only" flag. Leave it false for normal training.

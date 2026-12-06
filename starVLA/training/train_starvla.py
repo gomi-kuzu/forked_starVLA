@@ -402,6 +402,17 @@ class VLATrainer(TrainerUtils):
             if self.completed_steps % self.config.trainer.save_interval == 0 and self.completed_steps > 0:
                 self._save_checkpoint()
 
+            # Pause point for split (e.g. overnight) runs: save a checkpoint and exit
+            # without writing final_model. Resume with `trainer.is_resume=true`.
+            stop_at_step = self.config.trainer.get("stop_at_step", None)
+            if stop_at_step and self.completed_steps >= stop_at_step:
+                if self.completed_steps % self.config.trainer.save_interval != 0:
+                    self._save_checkpoint()
+                logger.info(f"Reached trainer.stop_at_step={stop_at_step}; pausing training.")
+                if self.accelerator.is_main_process and getattr(self, "_wandb_enabled", False):
+                    wandb.finish()
+                return
+
             if self.completed_steps >= self.config.trainer.max_train_steps:
                 break
 
