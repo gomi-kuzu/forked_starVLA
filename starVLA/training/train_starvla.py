@@ -47,9 +47,23 @@ from starVLA.model.framework.share_tools import apply_config_compat
 from starVLA.training.trainer_utils.config_tracker import AccessTrackedConfig, wrap_config
 from starVLA.training.trainer_utils.trainer_tools import TrainerUtils, build_param_lr_groups, setup_optimizer_and_scheduler, normalize_dotlist_args
 
-deepspeed_plugin = None if os.environ.get("STARVLA_DISABLE_DEEPSPEED") == "1" else DeepSpeedPlugin()
-accelerator = Accelerator(deepspeed_plugin=deepspeed_plugin)
-accelerator.print(accelerator.state)
+# Created in `__main__` after the config is loaded, so that
+# `trainer.gradient_accumulation_steps` is actually applied (Accelerate and the
+# DeepSpeed `"auto"` config both default to 1 otherwise).
+accelerator = None
+
+
+def build_accelerator(cfg) -> Accelerator:
+    grad_accum_steps = int(cfg.trainer.get("gradient_accumulation_steps", 1))
+    if os.environ.get("STARVLA_DISABLE_DEEPSPEED") == "1":
+        acc = Accelerator(gradient_accumulation_steps=grad_accum_steps)
+    else:
+        acc = Accelerator(
+            gradient_accumulation_steps=grad_accum_steps,
+            deepspeed_plugin=DeepSpeedPlugin(gradient_accumulation_steps=grad_accum_steps),
+        )
+    acc.print(acc.state)
+    return acc
 
 
 def _unwrap_model(accelerator, model):
@@ -310,7 +324,9 @@ class VLATrainer(TrainerUtils):
             for i, group in enumerate(self.optimizer.param_groups):
                 group_name = group.get("name", str(i))
                 metrics[f"learning_rate/{group_name}"] = last_lrs[i] if i < len(last_lrs) else last_lrs[-1]
-            metrics["epoch"] = round(self.completed_steps / len(self.vla_train_dataloader), 2)
+            metrics["epoch"] = round(
+                self.completed_steps * self.accelerator.gradient_accumulation_steps / len(self.vla_train_dataloader), 2
+            )
             if getattr(self, "_wandb_enabled", False):
                 try:
                     wandb.log(metrics, step=self.completed_steps)
@@ -356,7 +372,10 @@ class VLATrainer(TrainerUtils):
             step_metrics = self._train_step(batch_vla)
             t_end_model = time.perf_counter()
 
-            if self.accelerator.sync_gradients:
+            # Under DeepSpeed the engine decides accumulation boundaries, so
+            # `_train_step` reports whether an optimizer step happened.
+            optimizer_stepped = step_metrics.pop("_optimizer_step", self.accelerator.sync_gradients)
+            if optimizer_stepped:
                 progress_bar.update(1)
                 self.completed_steps += 1
 
@@ -367,6 +386,11 @@ class VLATrainer(TrainerUtils):
                         "model_times": f"{t_end_model - t_start_model:.3f}",
                     }
                 )
+
+            # Skip mid-accumulation micro-steps: `completed_steps` does not change
+            # there, so these would otherwise fire once per micro-batch.
+            if not optimizer_stepped:
+                continue
 
             if self.completed_steps % self.config.trainer.eval_interval == 0:
                 step_metrics = self.eval_action_model(step_metrics)
@@ -414,6 +438,26 @@ class VLATrainer(TrainerUtils):
 
     def _train_step(self, batch_vla, batch_vlm=None):
         """Execute single training step."""
+        # DeepSpeed engine: drive accumulation through the engine directly
+        # (`accumulate()` relies on `no_sync()`, which ZeRO-2 forbids in
+        # multi-GPU runs). The engine scales the loss, clips gradients and only
+        # updates on its own accumulation boundary.
+        if hasattr(self.model, "is_gradient_accumulation_boundary") and hasattr(self.model, "backward"):
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                output_dict = self.model.forward(batch_vla)
+                action_loss = output_dict["action_loss"]
+            self.model.backward(action_loss)
+
+            optimizer_stepped = bool(self.model.is_gradient_accumulation_boundary())
+            self.model.step()
+            if optimizer_stepped:
+                self.lr_scheduler.step()
+
+            return {
+                "action_dit_loss": action_loss.item(),
+                "_optimizer_step": optimizer_stepped,
+            }
+
         with self.accelerator.accumulate(self.model):
             self.optimizer.zero_grad()
 
@@ -517,6 +561,8 @@ if __name__ == "__main__":
 
     # Store source config path for later copying to output dir
     cfg.config_yaml = args.config_yaml
+
+    accelerator = build_accelerator(cfg)
 
     if cfg.is_debug and dist.is_initialized() and dist.get_rank() == 0:
         import debugpy

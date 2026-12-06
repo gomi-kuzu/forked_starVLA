@@ -1,0 +1,81 @@
+run_id: effvla_libero_8gb
+run_root_dir: playground/Checkpoints
+seed: 42
+wandb_entity: your_wandb_entity
+wandb_project: effvla_libero
+is_debug: false
+
+framework:
+  name: EffVLA
+  qwenvl:
+    # NOTE: EffVLA's action head deep-copies dense decoder layers from the
+    # backbone, so it requires a UNIFORM transformer architecture. Qwen3.5 is
+    # a hybrid linear-attention/full-attention (Mamba-like) model and is NOT
+    # compatible with this head. The EffVLA paper itself is fixed to
+    # SigLIP2 + Qwen2.5, so we use Qwen2.5-VL-3B-Instruct here instead.
+    # Download with: hf download Qwen/Qwen2.5-VL-3B-Instruct \
+    #   --local-dir playground/Pretrained_models/Qwen2.5-VL-3B-Instruct
+    base_vlm: ./playground/Pretrained_models/Qwen2.5-VL-3B-Instruct
+    # RTX 3060 (Ampere, SM 8.6) supports flash-attention 2 and it's installed
+    # in this env (flash-attn==2.7.4.post1). Falls back to "sdpa" automatically
+    # if flash_attn is missing/incompatible on your GPU.
+    attn_implementation: flash_attention_2
+  action_model:
+    # EffVLA-specific: "llm_init" copies weights from the backbone's last
+    # layers (the recipe); "llm_init_random" keeps the architecture but
+    # reinitializes the weights (ablation only).
+    action_head_type: llm_init
+    dit_num_layers: 4          # number of VLM decoder layers copied into the head
+    vlm_kv_layer_offset: 0     # 0 = use the LAST dit_num_layers VLM layers for KV sharing
+    action_dim: 7
+    state_dim: 7
+    future_action_window_size: 7
+    past_action_window_size: 0
+    num_target_vision_tokens: 32
+    add_pos_embed: true
+
+  reduce_in_full_precision: true
+
+datasets:
+  vla_data:
+    dataset_py: lerobot_datasets
+    include_state: false
+    data_root_dir: playground/Datasets/LEROBOT_LIBERO_DATA
+    data_mix: libero_goal
+    action_type: delta_qpos
+    per_device_batch_size: 1
+    load_all_data_for_training: true
+    # The LIBERO lerobot videos are AV1-encoded; the default `decord` backend
+    # (0.6.0) cannot decode AV1 and raises DECORDError. `pyav` uses the
+    # system ffmpeg/libdav1d bindings and reads these files fine.
+    video_backend: pyav
+
+trainer:
+  max_train_steps: 30000
+  num_warmup_steps: 1000
+  save_interval: 5000
+  eval_interval: 500
+  learning_rate:
+    base: 2.5e-05
+    qwen_vl_interface: 1.0e-05
+    action_model: 1.0e-04
+  lr_scheduler_type: cosine_with_min_lr
+  scheduler_specific_kwargs:
+    min_lr: 1.0e-06
+  # Freeze the whole VLM backbone; only the action head (deep-copied layers +
+  # small MLP heads) is trainable. This is what keeps VRAM usage low.
+  freeze_modules: "qwen_vl_interface"
+  gradient_checkpointing: true
+  max_grad_norm: 1.0
+  weight_decay: 0.0
+  logging_frequency: 10
+  gradient_clipping: 1.0
+  gradient_accumulation_steps: 16
+
+  optimizer:
+    name: AdamW
+    betas: [0.9, 0.95]
+    eps: 1.0e-08
+    weight_decay: 1.0e-08
+
+  save_format: pt
