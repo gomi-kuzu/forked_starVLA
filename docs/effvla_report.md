@@ -323,12 +323,10 @@ python examples/simBenchmarks/LIBERO/eval_files/eval_libero.py \
 
 | # | 症状 | 原因 | 対処 |
 |---|---|---|---|
-| 1 | LIBERO が starVLA 配下に clone されてしまった | 作業ディレクトリのミス | `try_EFFVLA/LIBERO` へ移動 |
-| 2 | 初回 import で対話プロンプトが出て止まる | LIBERO が config.yaml を対話で作ろうとする | `echo n \|` で回避し、config.yaml を手動作成 |
-| 3 | `ModuleNotFoundError: termcolor` / `tqdm` | LIBERO の依存に入っていない | `pip install termcolor tqdm` |
-| 4 | `python: can't open file '.../starVLA/examples/deployment/model_server/server_policy.py'` | `run_policy_server.sh` / `eval_libero.sh` の `STARVLA_DIR` のデフォルト `$(dirname $0)/../../..` が1階層足りず `starVLA/examples` を指す | `STARVLA_DIR=$PWD` を明示（またはクライアントは `eval_libero.py` を直接実行） |
-| 5 | 終了時に `EGL_NOT_INITIALIZED` 等のエラー | robosuite の描画コンテキストの `__del__` がプロセス終了時に走る | 無害（exit code 0） |
-| 6 | `datasets path does not exist` 警告 | LIBERO のデモデータを置いていない | 評価には不要なので無害 |
+| 1 | 初回 import で対話プロンプトが出て止まる | LIBERO が config.yaml を対話で作ろうとする | `echo n \|` で回避し、config.yaml を手動作成 |
+| 2 | `python: can't open file '.../starVLA/examples/deployment/model_server/server_policy.py'` | `run_policy_server.sh` / `eval_libero.sh` の `STARVLA_DIR` のデフォルト `$(dirname $0)/../../..` が1階層足りず `starVLA/examples` を指す | `STARVLA_DIR=$PWD` を明示（またはクライアントは `eval_libero.py` を直接実行） |
+| 3 | 終了時に `EGL_NOT_INITIALIZED` 等のエラー | robosuite の描画コンテキストの `__del__` がプロセス終了時に走る | 無害（exit code 0） |
+| 4 | `datasets path does not exist` 警告 | LIBERO のデモデータを置いていない | 評価には不要なので無害 |
 
 ---
 

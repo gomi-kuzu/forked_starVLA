@@ -41,6 +41,7 @@ class Args:
     num_steps_wait: int = 10  # Number of steps to wait for objects to stabilize i n sim
     num_trials_per_task: int = 50  # Number of rollouts per task
     max_tasks: int = -1  # If > 0, limit the number of tasks evaluated (smoke / quick check). -1 = run all.
+    task_ids: str = ""  # Comma-separated task ids to evaluate (e.g. "1,3,6"). Empty = all (subject to max_tasks).
 
     #################################################################################################################
     # Utils
@@ -96,11 +97,12 @@ def eval_libero(args: Args) -> None:
 
     # Optional smoke-test cap (still useful for quick verification with -1 = full run).
     n_eval_tasks = num_tasks_in_suite if args.max_tasks <= 0 else min(args.max_tasks, num_tasks_in_suite)
-    logging.info(f"Evaluating {n_eval_tasks} of {num_tasks_in_suite} tasks (max_tasks={args.max_tasks})")
+    task_ids = [int(t) for t in args.task_ids.split(",")] if args.task_ids else list(range(n_eval_tasks))
+    logging.info(f"Evaluating tasks {task_ids} of {num_tasks_in_suite}")
 
     # Start evaluation
     total_episodes, total_successes = 0, 0
-    for task_id in tqdm.tqdm(range(n_eval_tasks)):
+    for task_id in tqdm.tqdm(task_ids):
         # Get task
         task = task_suite.get_task(task_id)
 
