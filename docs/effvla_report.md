@@ -11,7 +11,8 @@ VRAM 12GB の RTX 3060 で LIBERO-goal を学習し、シミュレーション�
 
 | 項目 | 内容 |
 |---|---|
-| マシン | local-workstation |
+| CPU | Ryzen5 7500F|
+| RAM | 32Gb |
 | GPU | GPU0: RTX 4060Ti 8GB / GPU1: RTX 3060 12GB（学習・推論とも GPU1 のみ使用） |
 | システム CUDA (nvcc) | 13.3（torch は CUDA 12.4 ビルド） |
 | ディスク | チェックポイント 約8.2GB（final_model のみ）、残り約214GB |
@@ -166,6 +167,39 @@ EffVLA のコアアイデアは「VLM の末尾 `dit_num_layers` 層をディー
 3. **`KVSharedLLMTransformer._extract_kv(vlm_past_key_values)`**: VLM の KV キャッシュから各層の
    key/value を取り出す。transformers 5.x の `DynamicCache` は `cache[i]` が使えず、`.layers`
    （各要素が `.keys` / `.values` を持つ `DynamicLayer`）になったため、冒頭でアンラップ。
+
+**学習の順番と初期化**:
+
+- 学習は 1 段階で、LLM と action head を同時に学習する（E2E）。LLM を先に学習してから head を学習する、という 2 段階ではない。
+- action head は、モデルを組み立てるときに、**学習開始前の事前学習済み LLM** の最後の 4 層（第 32〜35 層）を
+  `copy.deepcopy` して初期化する。複製した時点で LLM 側の層とは別のパラメータになる。
+- A100 の学習では、LLM の第 24〜35 層（学習率 1e-5）と head（1e-4）を 1 つの optimizer で同時に更新する。
+  そのため、LLM の第 32〜35 層と head は、同じ重みから出発して別々の方向へ変わっていく。
+- `reinit=True` にすると、層の構造はそのままで重みだけをランダムに初期化し直す（「重みを受け継ぐ効果」を切り分けるアブレーション用）。
+
+**KV の共有**（学習時も推論時も同じ）:
+
+1. VLM に画像と指示文を入れて forward を 1 回行い（`use_cache=True`）、全層の K/V を得る。
+2. head の第 i 層は、VLM の第 32+i 層の K/V を、自分の action トークンの K/V の前に連結し、action トークンの Q で注意計算する。
+3. head の入力は学習可能なクエリ（と状態）。1 回の forward で 8 ステップ分の行動を出力する（拡散モデルのような反復はない）。
+   学習時は出力と正解 action の L1 誤差を取る。
+
+- KV は推論のたびに、その時点の観測から作り直す。前の制御ステップの KV は持ち越さない。
+- head の層は VLM の層の複製で、Q の射影も同じ重みから始まる。そのため学習開始時点で、head の Q は
+  VLM の K と同じ表現空間にあり、そのまま意味のある注意計算ができる。
+  これは、VLM の入力の末尾に action トークンを足して第 32〜35 層を通すのとほぼ同じ計算で、「KV キャッシュ」という名前もそこから来ている。
+
+**skip connection との違い**:
+
+| | U-Net などの skip connection | EffVLA の KV 共有 |
+|---|---|---|
+| 渡すもの | 特徴マップそのもの | VLM の層の K と V |
+| 受け取り方 | 連結か加算をして、次の畳み込みに入力する | action トークンの Q との注意計算で、必要な分だけ重み付きで読み出す |
+| 対応のつけ方 | 位置が固定の 1 対 1 | 内容に応じて選ぶ。系列の長さも違ってよい（VLM 数百トークン、action 約 9 トークン） |
+| 層の組み方 | 鏡像（浅い層 ↔ 深い層） | 平行（VLM 第 32+i 層 ↔ head 第 i 層） |
+| 目的 | 失った細かい情報を戻すこと、勾配を流れやすくすること | 画像と指示文の文脈を参照すること |
+
+既存の手法で近いのは、encoder-decoder の cross-attention（ただし層ごとに対応する VLM 層を参照する）と、π0 の action expert。
 
 ### 4.3 `QWen2_5.py`（VLM ラッパー）
 
@@ -522,22 +556,27 @@ Colab Pro の A100 40GB で LLM の一部を学習させ、それ以外の条件
 | ローカル | 凍結 | 21000 | 46% |
 | ローカル | 凍結 | 30000 | 48% |
 | **Colab** | **上位12層を学習** | **15000** | **90%（45/50）** |
+| Colab | 上位12層を学習 | 21000 | 90%（45/50） |
+| Colab | 上位12層を学習 | 30000 | 86%（43/50） |
 | 論文（Stage A+B） | 全学習 | 100k | 99.0% |
 
-Colab steps_15000 のタスク別成功率:
+Colab のタスク別成功数（各 5 試行）:
 
-| タスク | 成功率 |
-|---|---:|
-| open the middle drawer of the cabinet | 100% |
-| put the bowl on the stove | 100% |
-| put the wine bottle on top of the cabinet | 80% |
-| open the top drawer and put the bowl inside | 80% |
-| put the bowl on top of the cabinet | 100% |
-| push the plate to the front of the stove | 100% |
-| put the cream cheese in the bowl | 60% |
-| turn on the stove | 100% |
-| put the bowl on the plate | 80% |
-| put the wine bottle on the rack | 100% |
+| タスク | 15k | 21k | 30k |
+|---|---:|---:|---:|
+| open the middle drawer of the cabinet | 5 | 4 | 5 |
+| put the bowl on the stove | 5 | 5 | 5 |
+| put the wine bottle on top of the cabinet | 4 | 4 | 5 |
+| open the top drawer and put the bowl inside | 4 | 5 | 2 |
+| put the bowl on top of the cabinet | 5 | 5 | 5 |
+| push the plate to the front of the stove | 5 | 5 | 5 |
+| put the cream cheese in the bowl | 3 | 3 | 3 |
+| turn on the stove | 5 | 5 | 5 |
+| put the bowl on the plate | 4 | 5 | 4 |
+| put the wine bottle on the rack | 5 | 4 | 4 |
+
+15000 step 以降は伸びていない（90 → 90 → 86%、50 試行なので差は誤差の範囲）。
+`put the cream cheese in the bowl` はどの step でも 3/5 で、苦手タスクとして残る。
 
 ### 12.5 分かったこと
 
@@ -552,13 +591,97 @@ Colab steps_15000 のタスク別成功率:
 
 | 種類 | パス |
 |---|---|
-| ckpt（ローカル） | `starVLA/playground/Checkpoints/effvla_colab_goal_last12/checkpoints/steps_15000_pytorch_model.pt` |
+| ckpt（ローカル） | `starVLA/playground/Checkpoints/effvla_colab_goal_last12/checkpoints/steps_{15000,21000,30000}_pytorch_model.pt` |
 | ckpt（Drive） | `MyDrive/effvla_colab/effvla_colab_goal_last12/checkpoints/`（steps_5000 / 10000 / 15000） |
-| 評価ログ | `starVLA/playground/Checkpoints/effvla_colab_goal_last12/eval_15000.log` |
-| 評価動画 | `starVLA/playground/Checkpoints/effvla_colab_goal_last12/results/eval_15000/` |
+| 評価ログ | `starVLA/playground/Checkpoints/effvla_colab_goal_last12/eval_15000.log`、`results/video_{21000,30000}/eval.log` |
+| 評価動画 | `starVLA/playground/Checkpoints/effvla_colab_goal_last12/results/{eval_15000,video_21000,video_30000}/` |
+| 比較動画・グラフ | `starVLA/playground/videos/`（`make_videos.py all` で生成） |
 
 ### 12.7 次のステップ（候補）
 
-1. 30000 step まで延長して伸びしろを確認する（約3.2h）。再開時に LR が warm restart する点に注意。
+1. ~~30000 step まで延長して伸びしろを確認する~~ → 実施済み（21k 90%、30k 86%。15k 以降は頭打ち）。
 2. steps_5000 / 10000 を評価して学習曲線を得る。
 3. LLM を学習する層数（例: 6 / 12 / 18）を振って、成功率への寄与を測る。
+
+## 13. 追記（2026-12-13）: LIBERO-plus でのゼロショット頑健性評価
+
+### 13.1 概要
+
+[LIBERO-plus](https://github.com/sylvestf/LIBERO-plus) は、LIBERO のタスクに 7 種類の摂動を加えたベンチマーク。
+摂動の種類は、カメラ視点、ロボット初期姿勢、言語指示の言い換え、照明、背景テクスチャ、センサーノイズ、物体配置。
+libero_goal には 2,591 タスクあり、各タスクを 1 試行する。
+ここでは、通常の libero_goal で学習したモデルを、追加学習なしでそのまま評価する（ゼロショット）。
+
+全 2,591 エピソードは約 11〜12 時間かかるため、**10 タスクおきに 1 つ（260 エピソード、約 70 分）** に間引いて評価した。
+
+### 13.2 環境構築
+
+- conda 環境 `liberoplus`: `libero` を clone し、conda-forge の `imagemagick`、`wand`、`scikit-image` を追加。
+  センサーノイズの摂動で Wand を使うため、`MAGICK_HOME=$CONDA_PREFIX` が必要。既存の `libero` 環境には手を入れていない。
+- LIBERO-plus 本体は `try_EFFVLA/LIBERO-plus/`（shallow clone）。
+- アセット（9.5GB）は HF `Sylvest/LIBERO-plus` の `assets.zip` から取得し、`libero/libero/assets` に置く。
+  zip の中のパスが深い（`inspire/...`）ので移動が必要。
+- 設定ファイル: `LIBERO_CONFIG_PATH=$LIBERO_HOME/libero`（`LIBERO-plus/libero/config.yaml`）。
+- 実行: [run_local_eval.sh](../examples/simBenchmarks/LIBERO-plus/eval_files/run_local_eval.sh)
+  `CKPT OUT_DIR [STRIDE] [SUITE]`。サーバーとクライアントを一度に起動し、最後に種類別の集計を表示する。
+  環境変数 `SAVE_VIDEO=true` で動画を保存し、`CLEAN_INSTRUCTION=true` で指示文から摂動 ID を除く（13.4）。
+
+[eval_libero.py](../examples/simBenchmarks/LIBERO-plus/eval_files/eval_libero.py) の修正:
+
+- `ModelClient` の引数がサーバー側と食い違っていて起動時に落ちたので、`unnorm_key` を渡す形に修正。
+- `task_stride` / `task_offset` で間引き評価ができるようにし、種類別の分母を評価したタスクだけで数えるよう修正。
+- エピソードごとの結果を `{suite}_episodes.jsonl` に追記する（task_id、name、category、difficulty_level、instruction、success、steps）。
+- タスクごとに `env.close()` を呼ぶ（呼ばないと描画環境が溜まっていく）。
+
+### 13.3 結果（10 タスクおき、260 エピソード）
+
+| 摂動の種類 | 件数 | A100 15k | A100 30k | 論文 EffVLA（goal） |
+|---|---:|---:|---:|---:|
+| 背景テクスチャ | 29 | 44.8 | 48.3 | 96.7 |
+| カメラ視点 | 41 | 29.3 | 29.3 | 68.3 |
+| 言語指示 | 41 | 53.7 | 48.8 | 87.5 |
+| 照明 | 28 | 64.3 | 82.1 | 97.4 |
+| 物体配置 | 43 | 51.2 | 51.2 | 84.8 |
+| ロボット初期姿勢 | 40 | 45.0 | 50.0 | 69.8 |
+| センサーノイズ | 38 | 21.1 | 23.7 | 66.1 |
+| **全体** | 260 | **43.5** | **46.2** | **75.5** |
+
+通常の LIBERO-goal との比較: 15k は 90% → 43.5%、30k は 86% → 46.2%。
+
+### 13.4 分かったこと
+
+- **通常の LIBERO で 90% でも、摂動を加えると半分以下に落ちる。** 論文（75.5%）との差は約 30pt で、
+  通常の LIBERO での差（約 9pt）よりずっと大きい。少ないデータ・少ない step で、学習時の見た目に過適合していると考えられる。
+- 落ち方が大きいのは、センサーノイズ（約 22%）とカメラ視点（約 29%）。これは論文でも低い種類。
+  論文ではほぼ影響のない背景（96.7%）と照明（97.4%）でも、こちらは大きく落ちている。
+- 30k は 15k より、通常の LIBERO では 4pt 低く、LIBERO-plus では 2.7pt 高い。照明は +18pt。
+  ただし種類ごとの件数は 28〜43 件なので、数 pt の差は誤差の範囲。照明の差も 28 件中 5 件分。
+- **LIBERO-plus の指示文の不具合**: 言語以外の摂動タスクでは、`task.language` がファイル名から作られるため、
+  摂動の ID がプロンプトの末尾に混ざる（例: `open the middle drawer of the cabinet table 1`、
+  `... view 0 0 100 0 0 initstate 261`）。上流の issue #48 / #64 / #65 で報告されており、
+  修正 PR #71 は未マージ（2026-12 時点）。他の手法の公表値との比較のため、上の結果はこの不具合を残したまま評価している。
+  - BDDL ファイルの `:language` には摂動 ID は入っていないが、背景などの摂動でも
+    `Open the middle layer of the drawer` のように言い換えられていることがあり、言語の摂動が混ざるので使わない。
+  - `CLEAN_INSTRUCTION=true` では、言語以外の摂動タスクに、元の LIBERO タスク名から作った指示文を渡す（ID 混入の影響を測る比較用）。
+    言語以外の全 2,181 タスクが、元の 10 タスクのどれかに対応づくことを確認済み。比較評価はまだ。
+
+### 13.5 評価シミュレーション動画生成
+
+<!-- | 種類 | パス |
+|---|---|
+| 結果（15k） | `effvla_colab_goal_last12/results/liberoplus_s10/`（`libero_goal_episodes.jsonl`、`libero_goal.json`、動画なし） |
+| 結果（30k） | `effvla_colab_goal_last12/results/liberoplus_s10_30000/`（動画付き） |
+| スモーク評価（15k、100 タスクおき、26 件、46.2%） | `effvla_colab_goal_last12/results/liberoplus_smoke/`（動画付き） |
+| グラフ・動画 | `starVLA/playground/videos/liberoplus/`（[make_plus_videos.py](../examples/simBenchmarks/LIBERO/train_files/bar/video/make_plus_videos.py) で生成） | -->
+
+`make_plus_videos.py` のコマンド:
+
+- `chart`: 摂動の種類別の成功率を、モデルごとに論文値と並べた棒グラフ。
+- `overview`: 1 つのモデルについて、種類ごとの列にタスクを並べた動画。
+- `compare`: 同じ摂動タスクを複数のモデルで横に並べた動画。
+
+### 13.6 次のステップ（候補）
+
+1. `CLEAN_INSTRUCTION=true` で同じ 260 件を評価し、摂動 ID の混入の影響を測る。
+2. 全 2,591 件の評価（約 11〜12h、夜間）で、種類別の誤差を小さくする。
+3. ローカル 30k（VLM 凍結）でも評価し、VLM の学習が頑健性にも効くかを確かめる。

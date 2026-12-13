@@ -9,6 +9,7 @@
 #   SUITE   default libero_goal
 #
 # Env: GPU_ID (default 1), PORT (default 6695), SAVE_VIDEO (default false), CONDA_SH,
+#      CLEAN_INSTRUCTION (default false; true = drop perturbation ids from non-language prompts),
 #      LIBERO_PLUS_HOME (default ../LIBERO-plus), CLIENT_ENV (default liberoplus).
 set -eo pipefail  # no -u: conda activate scripts reference unset variables
 
@@ -19,6 +20,7 @@ SUITE=${4:-libero_goal}
 GPU_ID=${GPU_ID:-1}
 PORT=${PORT:-6695}
 SAVE_VIDEO=${SAVE_VIDEO:-false}
+CLEAN_INSTRUCTION=${CLEAN_INSTRUCTION:-false}
 CLIENT_ENV=${CLIENT_ENV:-liberoplus}
 CONDA_SH=${CONDA_SH:-$HOME/miniforge3/etc/profile.d/conda.sh}
 STARVLA_DIR=$(cd "$(dirname "$0")/../../../.." && pwd)
@@ -53,6 +55,7 @@ python examples/simBenchmarks/LIBERO-plus/eval_files/eval_libero.py \
   --args.num-trials-per-task 1 \
   --args.task-stride "$STRIDE" \
   $([[ $SAVE_VIDEO == true ]] && echo --args.save-video || echo --args.no-save-video) \
+  $([[ $CLEAN_INSTRUCTION == true ]] && echo --args.clean-instruction || echo --args.no-clean-instruction) \
   --args.pretrained-path "$CKPT" \
   --args.video-out-path "$OUT_DIR/videos" \
   --args.log-path "$OUT_DIR" 2>&1 | tee "$EVAL_LOG"

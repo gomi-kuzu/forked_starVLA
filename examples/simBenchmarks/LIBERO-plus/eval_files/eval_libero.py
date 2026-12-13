@@ -60,6 +60,10 @@ class Args:
     task_stride: int = 1  # evaluate every N-th task (1 = all 10,030 / ~2,500 per suite)
     task_offset: int = 0
     save_video: bool = True
+    # LIBERO-plus builds task.language from the file name, so non-language perturbations leak ids such as
+    # "... table 1" / "... view 0 0 100 0 0 initstate 261" into the prompt (upstream issues #48/#64/#65).
+    # True: for non-language tasks, pass the original LIBERO instruction (the base task name) instead.
+    clean_instruction: bool = False
 
 
 def eval_libero(args: Args) -> None:
@@ -115,6 +119,11 @@ def eval_libero(args: Args) -> None:
         disturb_res[category]["total_count"] += args.num_trials_per_task
     pathlib.Path(args.log_path).mkdir(parents=True, exist_ok=True)
     episodes_file = open(os.path.join(args.log_path, f"{args.task_suite_name}_episodes.jsonl"), "a")
+    base_task_names = sorted(
+        (p.stem for p in (pathlib.Path(get_libero_path("init_states")) / args.task_suite_name).glob("*.pruned_init")),
+        key=len,
+        reverse=True,
+    )
 
     # Start evaluation
 
@@ -129,6 +138,9 @@ def eval_libero(args: Args) -> None:
 
         # Initialize LIBERO environment and task description
         env, task_description = _get_libero_env(task, LIBERO_ENV_RESOLUTION, args.seed)
+        if args.clean_instruction and "_language_" not in task.name:
+            base = next(b for b in base_task_names if task.name.startswith(b))
+            task_description = base.replace("_", " ")
 
         # Start episodes
         task_episodes, task_successes = 0, 0
