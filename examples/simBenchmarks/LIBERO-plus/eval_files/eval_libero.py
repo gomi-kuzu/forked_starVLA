@@ -55,6 +55,11 @@ class Args:
     post_process_action: bool = True
 
     job_name: str = "test"
+    unnorm_key: str | None = None
+
+    task_stride: int = 1  # evaluate every N-th task (1 = all 10,030 / ~2,500 per suite)
+    task_offset: int = 0
+    save_video: bool = True
 
 
 def eval_libero(args: Args) -> None:
@@ -87,10 +92,9 @@ def eval_libero(args: Args) -> None:
         raise ValueError(f"Unknown task suite: {args.task_suite_name}")
 
     client_model = ModelClient(
-        policy_ckpt_path=args.pretrained_path,  # to get unnormalization stats
         host=args.host,
         port=args.port,
-        image_size=args.resize_size,
+        unnorm_key=args.unnorm_key,
     )
 
     disturb_res = {}
@@ -101,15 +105,21 @@ def eval_libero(args: Args) -> None:
     for item in TASK_MAPPING:
         category = item["category"]
         item_name = item["name"]
-        ID2CATEGORY[item["id"]] = (category, item_name)
+        ID2CATEGORY[item["id"]] = item
+
+    task_ids = list(range(args.task_offset, num_tasks_in_suite, args.task_stride))
+    for task_id in task_ids:
+        category = ID2CATEGORY[task_id + 1]["category"]
         if category not in disturb_res:
             disturb_res[category] = {"total_count": 0, "success_count": 0}
-        disturb_res[category]["total_count"] += 1
+        disturb_res[category]["total_count"] += args.num_trials_per_task
+    pathlib.Path(args.log_path).mkdir(parents=True, exist_ok=True)
+    episodes_file = open(os.path.join(args.log_path, f"{args.task_suite_name}_episodes.jsonl"), "a")
 
     # Start evaluation
 
     total_episodes, total_successes = 0, 0
-    for task_id in tqdm.tqdm(range(num_tasks_in_suite)):
+    for task_id in tqdm.tqdm(task_ids):
 
         # Get task
         task = task_suite.get_task(task_id)
@@ -218,7 +228,7 @@ def eval_libero(args: Args) -> None:
                 if done:
                     task_successes += 1
                     total_successes += 1
-                    disturb_res[ID2CATEGORY[task_id + 1][0]]["success_count"] += 1
+                    disturb_res[ID2CATEGORY[task_id + 1]["category"]]["success_count"] += 1
                     break
                 t += 1
                 step += 1
@@ -230,12 +240,30 @@ def eval_libero(args: Args) -> None:
             suffix = "success" if done else "failure"
             task_segment = task_description.replace(" ", "_")
 
-            imageio.mimwrite(
-                pathlib.Path(args.video_out_path)
-                / f"rollout_{ID2CATEGORY[task_id+1][1]}_episode{episode_idx}_{suffix}.mp4",
-                [np.asarray(x) for x in replay_images],
-                fps=25,
+            item = ID2CATEGORY[task_id + 1]
+            if args.save_video:
+                imageio.mimwrite(
+                    pathlib.Path(args.video_out_path) / f"rollout_{item['name']}_episode{episode_idx}_{suffix}.mp4",
+                    [np.asarray(x) for x in replay_images],
+                    fps=25,
+                )
+            episodes_file.write(
+                json.dumps(
+                    {
+                        "task_id": task_id + 1,
+                        "name": item["name"],
+                        "category": item["category"],
+                        "difficulty_level": item.get("difficulty_level"),
+                        "episode": episode_idx,
+                        "instruction": task_description,
+                        "success": bool(done),
+                        "steps": step,
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
             )
+            episodes_file.flush()
 
             full_actions = np.stack(full_actions)
             # np.save(pathlib.Path(args.video_out_path) / f"rollout_{task_segment}_episode{episode_idx}_{suffix}.npy", full_actions)
@@ -247,6 +275,7 @@ def eval_libero(args: Args) -> None:
             logging.info(f"# successes: {total_successes} ({total_successes / total_episodes * 100:.1f}%)")
 
         # Log final results
+        env.close()
         logging.info(f"Current task success rate: {float(task_successes) / float(task_episodes)}")
         logging.info(f"Current total success rate: {float(total_successes) / float(total_episodes)}")
     with open(os.path.join(args.log_path, f"{args.task_suite_name}.json"), "w", encoding="utf-8") as f:

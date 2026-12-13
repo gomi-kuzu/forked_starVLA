@@ -11,7 +11,7 @@ VRAM 12GB の RTX 3060 で LIBERO-goal を学習し、シミュレーション�
 
 | 項目 | 内容 |
 |---|---|
-| マシン | inoma-X600 |
+| マシン | local-workstation |
 | GPU | GPU0: RTX 4060Ti 8GB / GPU1: RTX 3060 12GB（学習・推論とも GPU1 のみ使用） |
 | システム CUDA (nvcc) | 13.3（torch は CUDA 12.4 ビルド） |
 | ディスク | チェックポイント 約8.2GB（final_model のみ）、残り約214GB |
@@ -26,13 +26,13 @@ VRAM 12GB の RTX 3060 で LIBERO-goal を学習し、シミュレーション�
 新しいシェルは `(base)` で起動するので、毎回以下が必要：
 
 ```bash
-source /home/inoma/miniforge3/etc/profile.d/conda.sh && conda activate starVLA   # or libero
+source ~/miniforge3/etc/profile.d/conda.sh && conda activate starVLA   # or libero
 ```
 
 ### ディレクトリ構成
 
 ```
-/home/inoma/study/try_EFFVLA/
+~/study/try_EFFVLA/
 ├── docs/                       ← 作業メモ（このドキュメントは starVLA/docs/effvla_report.md）
 ├── LIBERO/                     ← LIBERO 本体（シミュレータ, pip install -e 済み）
 └── starVLA/                    ← EffVLA を含む starVLA
@@ -96,7 +96,7 @@ flowchart LR
 `starVLA/config/deepseeds/ds_config.yaml` は変更していない。
 
 ```bash
-cd /home/inoma/study/try_EFFVLA/starVLA
+cd ~/study/try_EFFVLA/starVLA
 bash examples/simBenchmarks/LIBERO/train_files/bar/run_effvla_libero_8gb.sh
 ```
 
@@ -236,7 +236,7 @@ pip install robosuite==1.4.0 mujoco==3.2.3 numpy==1.24.4 bddl==1.0.1 gym==0.25.2
     matplotlib mediapy websockets msgpack typing_extensions termcolor tqdm
 
 # 2) LIBERO（starVLA の外に置く）
-cd /home/inoma/study/try_EFFVLA
+cd ~/study/try_EFFVLA
 git clone https://github.com/Lifelong-Robot-Learning/LIBERO.git
 cd LIBERO && pip install -e .
 
@@ -249,9 +249,9 @@ cd LIBERO && pip install -e .
 ### 6.3 評価用の環境変数
 
 ```bash
-export LIBERO_HOME=/home/inoma/study/try_EFFVLA/LIBERO
+export LIBERO_HOME=~/study/try_EFFVLA/LIBERO
 export LIBERO_CONFIG_PATH=$LIBERO_HOME/libero
-export PYTHONPATH=$LIBERO_HOME:/home/inoma/study/try_EFFVLA/starVLA
+export PYTHONPATH=$LIBERO_HOME:~/study/try_EFFVLA/starVLA
 export MUJOCO_GL=egl
 export PYOPENGL_PLATFORM=egl
 ```
@@ -262,7 +262,7 @@ export PYOPENGL_PLATFORM=egl
 
 ```bash
 conda activate starVLA
-cd /home/inoma/study/try_EFFVLA/starVLA
+cd ~/study/try_EFFVLA/starVLA
 STARVLA_DIR=$PWD \
 CKPT=$PWD/playground/Checkpoints/effvla_libero_8gb/final_model/pytorch_model.pt \
 GPU_ID=1 PORT=6694 \
@@ -273,7 +273,7 @@ bash examples/simBenchmarks/LIBERO/eval_files/run_policy_server.sh 2>&1 | tee /t
 
 ```bash
 conda activate libero
-cd /home/inoma/study/try_EFFVLA/starVLA
+cd ~/study/try_EFFVLA/starVLA
 python examples/simBenchmarks/LIBERO/eval_files/eval_libero.py \
   --args.host 127.0.0.1 --args.port 6694 \
   --args.task-suite-name libero_goal \
@@ -419,9 +419,9 @@ setsid nohup bash examples/simBenchmarks/LIBERO/train_files/bar/run_effvla_liber
 
 ## 9. 次のステップ（候補）
 
-1. **勾配累積を有効化して再学習**（実行中・7.4 参照）
-   - 晩ごとのチェックポイントでスモーク評価し、成功率の推移を見る。
-2. 現モデルのまま全タスク評価（10タスク×50回）でベースラインを記録
+1. 30000 step モデルを基準に、設定差（state 有無、head 層数、学習率、バッチ）を 1 つずつ比較する。
+2. 20000/21000/30000 の各モデルで 10×50 評価を複数 seed で再計測し、誤差幅を確認する。
+3. 論文値（LIBERO Goal 99.0%）との差分を、実験条件差（データ混合、モデル規模、学習設計）ごとに切り分ける。
 
 ---
 
@@ -435,7 +435,130 @@ setsid nohup bash examples/simBenchmarks/LIBERO/train_files/bar/run_effvla_liber
 | サーバーログ | `/tmp/effvla_server.log` |
 | 評価ログ | `/tmp/effvla_eval_smoke.log` |
 | 再学習の出力 | `starVLA/playground/Checkpoints/effvla_libero_8gb_gas16/` |
-| 再学習ログ | `/tmp/effvla_gas16_night{1,2,...}.log` |
+| 再学習ログ | `starVLA/playground/Checkpoints/effvla_libero_8gb_gas16/train_night{1,2,3,4}.log` |
 | W&B | project `gomi-kuzu-ai/effvla_libero`（run 名 `effvla_libero_8gb_gas16`） |
 
 ※ `/tmp` 以下は再起動で消える。
+
+---
+
+## 11. 追記（2026-12-10 朝）: 30000 step 完走と簡易評価
+
+### 11.1 夜間学習（4晩目）
+
+- 21000 から再開し、30000 step まで完走（07:49 JST）。
+- 学習速度は約 4.97 s / step（optimizer step）。
+- 30000 到達時点で `checkpoints/steps_30000_pytorch_model.pt` と `final_model/pytorch_model.pt` が生成。
+
+### 11.2 ストレージ整理
+
+学習過程の比較用として `steps_15000` と `steps_21000` を保持し、それ以外を削除した。
+その後、30000 評価実施後に `steps_22000`〜`steps_29000` と `final_model` も削除し、
+最終的な保持は以下の 3 つのみ。
+
+- `steps_15000_pytorch_model.pt`
+- `steps_21000_pytorch_model.pt`
+- `steps_30000_pytorch_model.pt`
+
+### 11.3 LIBERO-goal 簡易評価（10タスク × 5試行 = 50）
+
+| チェックポイント | 成功数 | 成功率 |
+|---|---:|---:|
+| steps_20000 | 25 / 50 | 50% |
+| steps_21000 | 23 / 50 | 46% |
+| steps_30000 | 24 / 50 | 48% |
+
+30000 まで伸ばしても、20000〜21000 と同等レンジに留まった。少試行（50）では分散が大きく、
+この差は統計的には同等とみなせる。
+
+### 11.4 論文値との比較
+
+- 論文中の LIBERO Goal: 99.0%
+- 本実験の最高（簡易評価）: 50%
+
+差分は学習 step 数より、実験条件差（データ混合、バックボーン/ヘッド設定、state 入力、
+有効バッチ、学習レシピ差）の寄与が大きいと考える。
+
+---
+
+## 12. 追記（2026-12-13）: Colab A100 で VLM を部分的に学習した比較実験
+
+### 12.1 目的
+
+ローカルで成功率が 48% 前後に留まった原因が、VRAM 制約で VLM を凍結したことにあるのかを確かめる。
+Colab Pro の A100 40GB で LLM の一部を学習させ、それ以外の条件はできるだけローカルに揃えて比較する。
+
+- notebook: [effvla_colab_a100.ipynb](../examples/simBenchmarks/LIBERO/train_files/colab/effvla_colab_a100.ipynb)(環境構築から学習、Drive への ckpt 同期、再開までを含む)
+- リポジトリ: fork `gomi-kuzu/forked_starVLA`、ブランチ `effvla-rtx3060` を clone して使う
+
+### 12.2 設定
+
+| 項目 | ローカル（3060） | Colab（A100 40GB） |
+|---|---|---|
+| VLM | 全凍結 | ViT・embedding・LLM 下位 24 層を凍結し、**LLM 上位 12 層を学習** |
+| 学習パラメータ | 約0.33B（action head のみ） | 約1.25B |
+| データ | libero_goal | libero_goal |
+| 実効バッチ | 1×16（勾配累積） | 8×2=16 |
+| step | 30000（再開時に LR が跳ねた） | 15000（1 セッションで通しの cosine） |
+| LR | base 2.5e-5 / VLM 1e-5 / action 1e-4 | 同じ |
+| optimizer | — | GPU 上（offload なし） |
+| 速度 | 約4.97 s/step | **約0.77 s/step**（15000 step を約3.2h） |
+| RAM peak | — | 約15〜16GB（ハイメモリ不要） |
+
+### 12.3 試行錯誤
+
+- `FREEZE='none'`（4.1B を学習）と `'vision'`（3.4B）は、optimizer の CPU offload が必要になる。
+  RAM 83GB のハイメモリ環境でも足りず、プロセスが SIGKILL された（offload 時の RAM は学習パラメータ × 約16 byte）。
+- LLM 上位 18 層（約1.7B）は offload すれば動いたが、RAM peak が約55GB、速度が約6.3 s/step で、offload が律速になった。
+- 学習層を 12 層（約1.25B）に減らすと optimizer が GPU に収まり、速度は約8倍の 0.77 s/step になった。
+- パラメータを変えても設定ファイルが古いまま使われる事故があった。そのため notebook では、
+  学習を起動するたびに設定を生成し直すようにした（`write_configs()`）。
+
+### 12.4 LIBERO-goal 評価（10タスク × 5試行 = 50）
+
+| モデル | VLM | step | 成功率 |
+|---|---|---:|---:|
+| ローカル | 凍結 | 20000 | 50% |
+| ローカル | 凍結 | 21000 | 46% |
+| ローカル | 凍結 | 30000 | 48% |
+| **Colab** | **上位12層を学習** | **15000** | **90%（45/50）** |
+| 論文（Stage A+B） | 全学習 | 100k | 99.0% |
+
+Colab steps_15000 のタスク別成功率:
+
+| タスク | 成功率 |
+|---|---:|
+| open the middle drawer of the cabinet | 100% |
+| put the bowl on the stove | 100% |
+| put the wine bottle on top of the cabinet | 80% |
+| open the top drawer and put the bowl inside | 80% |
+| put the bowl on top of the cabinet | 100% |
+| push the plate to the front of the stove | 100% |
+| put the cream cheese in the bowl | 60% |
+| turn on the stove | 100% |
+| put the bowl on the plate | 80% |
+| put the wine bottle on the rack | 100% |
+
+### 12.5 分かったこと
+
+- **ローカルの頭打ちの主因は VLM の凍結（＝VRAM 制約）だった。** 同じデータ・同じ実効バッチで、
+  step 数が半分でも成功率は 48% から 90% へ +42pt 上がった。
+- 11.4 では差の原因を条件差全般と推測していたが、そのうち VLM を学習するかどうかが支配的だった。
+- 論文値との残りの差（約9pt）は、VLM の一部しか学習していないこと、step 数（15k 対 100k）、
+  Stage A（DROID 事前学習。論文 Appendix E では約2pt）の差で説明できる範囲。
+- 50 試行の評価なので、±数pt の誤差はある。
+
+### 12.6 成果物
+
+| 種類 | パス |
+|---|---|
+| ckpt（ローカル） | `starVLA/playground/Checkpoints/effvla_colab_goal_last12/checkpoints/steps_15000_pytorch_model.pt` |
+| ckpt（Drive） | `MyDrive/effvla_colab/effvla_colab_goal_last12/checkpoints/`（steps_5000 / 10000 / 15000） |
+| 評価ログ | `starVLA/playground/Checkpoints/effvla_colab_goal_last12/eval_15000.log` |
+| 評価動画 | `starVLA/playground/Checkpoints/effvla_colab_goal_last12/results/eval_15000/` |
+
+### 12.7 次のステップ（候補）
+
+1. 30000 step まで延長して伸びしろを確認する（約3.2h）。再開時に LR が warm restart する点に注意。
+2. steps_5000 / 10000 を評価して学習曲線を得る。
+3. LLM を学習する層数（例: 6 / 12 / 18）を振って、成功率への寄与を測る。
