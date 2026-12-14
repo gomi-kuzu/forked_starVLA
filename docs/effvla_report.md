@@ -35,17 +35,32 @@ source ~/miniforge3/etc/profile.d/conda.sh && conda activate starVLA   # or libe
 ```
 ~/study/try_EFFVLA/
 ├── docs/                       ← 作業メモ（このドキュメントは starVLA/docs/effvla_report.md）
+├── EFFVLA/                     ← EffVLA 公式リポジトリ（参照用、学習には未使用）
 ├── LIBERO/                     ← LIBERO 本体（シミュレータ, pip install -e 済み）
+├── LIBERO-plus/                ← LIBERO-plus 本体（13章の頑健性評価用, pip install -e 済み）
 └── starVLA/                    ← EffVLA を含む starVLA
-    ├── examples/simBenchmarks/LIBERO/
-    │   ├── train_files/bar/    ← 自作の学習設定一式
-    │   └── eval_files/         ← 評価スクリプト（サーバー/クライアント）
+    ├── examples/simBenchmarks/
+    │   ├── LIBERO/
+    │   │   ├── train_files/bar/   ← 自作の学習設定一式（ローカル・Colab 共通）
+    │   │   │   └── colab/          ← Colab A100 用 notebook（12章）
+    │   │   └── eval_files/         ← 評価スクリプト（サーバー/クライアント）
+    │   └── LIBERO-plus/
+    │       └── eval_files/         ← LIBERO-plus 用評価スクリプト（13章）
     └── playground/
         ├── Pretrained_models/  ← Qwen2.5-VL-3B-Instruct 等
-        └── Checkpoints/effvla_libero_8gb/
-            ├── checkpoints/                (空。中間の 5000〜30000 は削除済み)
-            ├── final_model/pytorch_model.pt
-            └── results/smoke/  ← スモーク評価の動画
+        └── Checkpoints/
+            ├── effvla_libero_8gb/          ← 7〜11章: 初回学習（勾配累積が無効だったもの）
+            │   ├── checkpoints/             (空。中間チェックポイントは削除済み)
+            │   ├── final_model/             (空。final_model も削除済み)
+            │   └── results/smoke/           ← スモーク評価の動画
+            ├── effvla_libero_8gb_gas16/     ← 11章: 勾配累積修正後の再学習（ローカル, VLM 凍結）
+            │   ├── checkpoints/              steps_{15000,21000,30000}_pytorch_model.pt
+            │   └── results/                  smoke_*/ hard_30000/ 等（評価動画・ログ）
+            ├── effvla_colab_goal_last12/    ← 12章: Colab A100（VLM 上位12層を学習）
+            │   ├── checkpoints/              steps_{15000,21000,30000}_pytorch_model.pt
+            │   └── results/                  eval_15000/ video_{21000,30000}/ 等
+            ├── effvla_untrained/
+            └── test_resume/
 ```
 
 ### 関連ファイル
